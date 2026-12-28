@@ -39,7 +39,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-<link rel="stylesheet" href="styles.css?v=6.41.0">
+<link rel="stylesheet" href="styles.css?v=6.42.0">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -1047,6 +1047,7 @@
           <button type="button" class="admin-row-btn" id="adminGoAddBtn">+ Add Entry</button>
           <button type="button" class="admin-row-btn" id="adminGoBulkBtn">Bulk Import</button>
           <button type="button" class="admin-row-btn" id="adminGoPublishBtn">Publish</button>
+          <button type="button" class="admin-row-btn" id="adminGoSubmissionsBtn">Submissions<span class="profile-requests-badge" id="adminSubmissionsBadge" hidden>0</span></button>
           <button type="button" class="admin-row-btn" id="adminGoSuggestionsBtn">Edit Suggestions<span class="profile-requests-badge" id="adminSuggestionsBadge" hidden>0</span></button>
           <button type="button" class="admin-row-btn" id="adminGoVerificationsBtn">Verification Requests<span class="profile-requests-badge" id="adminVerificationsBadge" hidden>0</span></button>
           <button type="button" class="admin-row-btn" id="adminGoBlogBtn">Blog Posts</button>
@@ -1092,6 +1093,17 @@
         </div>
         <p class="admin-status" id="adminHomepageTogglesStatus" hidden></p>
         <p class="admin-status" id="adminLandingStatus" hidden></p>
+      </div>
+
+      <div id="adminSubmissionsView" hidden>
+        <div class="admin-toolbar">
+          <button type="button" class="admin-row-btn" id="adminSubmissionsBackBtn">&larr; Back</button>
+          <h2 class="recent-title">Submissions</h2>
+          <button type="button" class="admin-row-btn" id="adminSubmissionsApproveAllBtn" disabled>Approve all ready</button>
+        </div>
+        <p class="admin-bulk-hint">Each submission is checked for duplicates, missing details and dead links. Approve adds it to the catalog and publishes. Watch it first: the checks can't spot Gen-AI videos.</p>
+        <p class="admin-status" id="adminSubmissionsStatus" hidden></p>
+        <div class="admin-entries-list" id="adminSubmissionsList"></div>
       </div>
 
       <div id="adminSuggestionsView" hidden>
@@ -1804,6 +1816,6 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-functions-compat.js"></script>
-<script src="app.js?v=6.41.0"></script>
+<script src="app.js?v=6.42.0"></script>
 </body>
 </html>

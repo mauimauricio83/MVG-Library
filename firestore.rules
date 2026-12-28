@@ -339,6 +339,42 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
+    // Public "Submit music video" form (see saveSubmissionToQueue() in
+    // app.js). No sign-in needed, so creation is limited to a fixed set of
+    // size-capped strings. Holds submitter emails: only admins can read.
+    match /submissions/{id} {
+      function isAdmin() {
+        return request.auth != null &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      }
+      function shortText(key, max) {
+        return request.resource.data[key] is string && request.resource.data[key].size() <= max;
+      }
+      allow read: if isAdmin();
+      allow create: if request.resource.data.keys().hasOnly(["artist", "song", "youtube", "vimeo",
+          "director", "category", "submitterEmail", "year", "country", "description",
+          "flavorTextOverride", "genre", "releaseDate", "producer", "dp", "editor",
+          "choreographer", "studio", "status", "createdAt"]) &&
+        request.resource.data.status == "pending" &&
+        request.resource.data.createdAt == request.time &&
+        shortText("artist", 300) && request.resource.data.artist.size() > 0 &&
+        shortText("song", 300) && request.resource.data.song.size() > 0 &&
+        shortText("youtube", 500) && shortText("vimeo", 500) &&
+        shortText("director", 300) && shortText("category", 100) &&
+        shortText("submitterEmail", 300) && shortText("year", 50) &&
+        shortText("country", 100) && shortText("description", 5000) &&
+        shortText("flavorTextOverride", 5000) && shortText("genre", 100) &&
+        shortText("releaseDate", 100) && shortText("producer", 300) &&
+        shortText("dp", 300) && shortText("editor", 300) &&
+        shortText("choreographer", 300) && shortText("studio", 300);
+      // Admins resolve a submission; what was submitted never changes.
+      allow update: if isAdmin() &&
+        request.resource.data.status in ["approved", "declined"] &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["status", "rowNum", "resolvedAt"]);
+      allow delete: if false;
+    }
+
     // Crowdsourced single-field edit suggestions -- a visitor proposes a
     // correction (see openSuggestEditModal() in app.js), an admin Accepts
     // (applies it to the `videos` doc) or Declines. currentValue/entryLabel

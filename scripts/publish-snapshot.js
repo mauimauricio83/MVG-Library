@@ -70,10 +70,12 @@ async function main() {
       country: d.country || "",
       genres: d.genres || [],
       description: d.description || "",
+      flavorTextOverride: d.flavorTextOverride || "",
       feature: !!d.feature,
       spotlight: !!d.spotlight,
       sponsored: !!d.sponsored,
       backdoor: !!d.backdoor,
+      brokenThumb: !!d.brokenThumb,
       createdAt: d.createdAt ? d.createdAt.toMillis() : null,
       youtubeSearchText: d.youtubeSearchText || "",
       searchHaystack: buildSearchHaystack(d)

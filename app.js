@@ -1,7 +1,7 @@
 ﻿(function () {
   "use strict";
 
-  var APP_VERSION = "6.41.0"; // bump alongside CHANGELOG.md on each meaningful commit
+  var APP_VERSION = "6.42.0"; // bump alongside CHANGELOG.md on each meaningful commit
 
   var DEFAULT_TITLE = document.title;
 
@@ -425,6 +425,13 @@
     suggestEditNote: document.getElementById("suggestEditNote"),
     suggestEditSubmitBtn: document.getElementById("suggestEditSubmitBtn"),
     suggestEditStatus: document.getElementById("suggestEditStatus"),
+    adminGoSubmissionsBtn: document.getElementById("adminGoSubmissionsBtn"),
+    adminSubmissionsBadge: document.getElementById("adminSubmissionsBadge"),
+    adminSubmissionsView: document.getElementById("adminSubmissionsView"),
+    adminSubmissionsBackBtn: document.getElementById("adminSubmissionsBackBtn"),
+    adminSubmissionsApproveAllBtn: document.getElementById("adminSubmissionsApproveAllBtn"),
+    adminSubmissionsStatus: document.getElementById("adminSubmissionsStatus"),
+    adminSubmissionsList: document.getElementById("adminSubmissionsList"),
     adminGoSuggestionsBtn: document.getElementById("adminGoSuggestionsBtn"),
     adminSuggestionsBadge: document.getElementById("adminSuggestionsBadge"),
     adminSuggestionsView: document.getElementById("adminSuggestionsView"),
@@ -3139,7 +3146,9 @@
       controls: true,
       isStale: function () { return els.playlistPlayerModal.hidden || state.playlistPlayer.index !== indexAtLoad; },
       onEnded: function () { playlistPlayerNext(); },
-      onError: function () { playlistPlayerNext(); },
+      onError: function (code) {
+        if (code !== YT_ERROR_NO_REFERRER) playlistPlayerNext(); // 153 would fail on every track -- leave YouTube's message up
+      },
       onReady: function (player) { state.playlistPlayer.player = player; }
     });
   }
@@ -5014,7 +5023,10 @@
   function getRowVideoRef(row) {
     var ytId = extractYouTubeId(row && row.youtube);
     if (ytId) return { provider: "youtube", id: ytId };
-    var vimeoId = extractVimeoId(row && row.vimeo);
+    // ~740 older entries have their Vimeo link sitting in the `youtube`
+    // field (imported before `vimeo` existed) -- check there too, or they
+    // read as having no video at all.
+    var vimeoId = extractVimeoId(row && row.vimeo) || extractVimeoId(row && row.youtube);
     if (vimeoId) return { provider: "vimeo", id: vimeoId };
     return null;
   }
@@ -5060,6 +5072,7 @@
   // creation call sites (profile reel, TV Mode, video-detail lightbox)
   // don't each need their own provider branch. `targetElId` is an empty
   // container div both SDKs replace with their own iframe in place.
+  var YT_ERROR_NO_REFERRER = 153;
   function createVideoPlayer(targetElId, ref, opts) {
     opts = opts || {};
     if (ref.provider === "youtube") {
@@ -5085,8 +5098,14 @@
               if (opts.onPlay && e.data === YT.PlayerState.PLAYING) opts.onPlay();
             },
             onError: function (e) {
-              // 100: video not found/private, 101 & 150: embedding disabled by the owner
-              if (opts.onError && (e.data === 100 || e.data === 101 || e.data === 150)) opts.onError();
+              // 2: bad video ID, 5: player failure, 100: not found/private,
+              // 101 & 150: embedding disabled by the owner, 153: YouTube got
+              // no referrer from this browser (YT_ERROR_NO_REFERRER). Every
+              // code means nothing will play, so all of them are reported --
+              // an unhandled one leaves the viewer stuck on YouTube's error
+              // screen. The code is passed on because 153 fails for every
+              // video, so skipping to the next one can't help.
+              if (opts.onError) opts.onError(e.data);
             }
           }
         });
@@ -6282,7 +6301,50 @@
   // visible player teardown/rebuild on every skip. A provider switch (a
   // YouTube track followed by a Vimeo one, or vice versa) can't reuse the
   // other SDK's player, so it tears down and rebuilds the target div fresh.
+  // Gives up after this many tracks in a row fail to play. Also capped at
+  // the queue's own length, so a short queue of only blocked videos stops
+  // instead of reloading them forever.
+  var TV_MAX_CONSECUTIVE_FAILURES = 8;
+  var tvFailTimer = null;
+
+  // Skips an unplayable track. Deferred and de-duplicated because one bad
+  // Vimeo video can report twice (a rejected loadVideo() and an "error"
+  // event), which would otherwise skip two tracks.
+  function tvTrackFailed(code) {
+    if (!state.tv.active || tvFailTimer) return;
+    var seq = state.tv.loadSeq;
+    tvFailTimer = setTimeout(function () {
+      tvFailTimer = null;
+      if (!state.tv.active || state.tv.loadSeq !== seq) return;
+      state.tv.failCount = (state.tv.failCount || 0) + 1;
+      if (code === YT_ERROR_NO_REFERRER || state.tv.failCount >= Math.min(TV_MAX_CONSECUTIVE_FAILURES, state.tv.queue.length)) {
+        showTVPlaybackProblem(code, state.tv.queue[state.tv.index]);
+        return;
+      }
+      advanceTV();
+    }, 250);
+  }
+
+  function showTVPlaybackProblem(code, row) {
+    var url = row && (row.youtube || row.vimeo);
+    teardownTV();
+    state.tv.failCount = 0;
+    els.videoBox.innerHTML = '<div class="video-embed-hint"><p>' +
+      (code === YT_ERROR_NO_REFERRER
+        ? "YouTube refused to play here because this browser is hiding which site the video is on. A privacy extension or strict tracking setting usually causes this. Allow themusicvideoguy.com and try again."
+        : "These videos can't be played outside YouTube or Vimeo. Try different filters, or switch the TV back on for another go.") +
+      "</p>" +
+      (url ? '<a class="lightbox-fallback-link" href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">Watch this one at the source</a>' : "") +
+      "</div>";
+    if (state.tvActiveTab === "channel") return;
+    // Queue is still loaded -- the power switch retries from here.
+    state.tv.active = true;
+    els.tvPowerSwitch.hidden = false;
+    updateTVPowerSwitch(false);
+  }
+
   function loadTVTrack(row, startPaused) {
+    state.tv.loadSeq = (state.tv.loadSeq || 0) + 1;
     // Same brief static/tuning flash loadChannelTrackAt() shows on every
     // Channel track change -- deferred a tick for the same reason: this
     // function can still synchronously rebuild .video-embed-frame's
@@ -6311,7 +6373,7 @@
     if (state.tv.player && state.tv.playerProvider === ref.provider && ref.provider === "vimeo" && state.tv.player.loadVideo) {
       state.tv.player.loadVideo(ref.id).then(function () {
         applyTVPlaybackState(state.tv.player, "vimeo", !startPaused);
-      }).catch(function () { if (state.tv.active) advanceTV(); });
+      }).catch(function () { tvTrackFailed(); });
       return;
     }
 
@@ -6326,7 +6388,8 @@
       controls: false,
       isStale: function () { return !state.tv.active; },
       onEnded: function () { if (state.tv.active) advanceTV(); },
-      onError: function () { if (state.tv.active) advanceTV(); },
+      onError: tvTrackFailed,
+      onPlay: function () { state.tv.failCount = 0; },
       onReady: function (player) {
         state.tv.player = player;
         state.tv.playerProvider = ref.provider;
@@ -6824,7 +6887,11 @@
       controls: false,
       isStale: function () { return !state.tv.active || state.tvActiveTab !== "channel"; },
       onEnded: function () { if (state.tv.active && state.tvActiveTab === "channel") advanceChannelTrack(); },
-      onError: function () { if (state.tv.active && state.tvActiveTab === "channel") advanceChannelTrack(); },
+      onError: function (code) {
+        if (!state.tv.active || state.tvActiveTab !== "channel") return;
+        if (code === YT_ERROR_NO_REFERRER) showTVPlaybackProblem(code, null);
+        else advanceChannelTrack();
+      },
       onReady: function (player) {
         state.tv.player = player;
         state.tv.playerProvider = ref.provider;
@@ -9558,6 +9625,7 @@
     if (adminChannelScheduleTimer) { clearInterval(adminChannelScheduleTimer); adminChannelScheduleTimer = null; }
     stopAdminChannelPreview();
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminVerificationsView.hidden = true;
@@ -9572,6 +9640,7 @@
   function showAdminBlogList() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminVerificationsView.hidden = true;
@@ -9585,6 +9654,7 @@
   function showAdminSuggestions() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminVerificationsView.hidden = true;
     els.adminChannelView.hidden = true;
@@ -9597,6 +9667,7 @@
   function showAdminVerifications() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminChannelView.hidden = true;
@@ -9609,6 +9680,7 @@
   function showAdminChannelView() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminVerificationsView.hidden = true;
@@ -9622,6 +9694,7 @@
   function showAdminVoteRoundsView() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminVerificationsView.hidden = true;
@@ -9633,6 +9706,7 @@
   function showAdminGraphicsView() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminVerificationsView.hidden = true;
@@ -9645,6 +9719,7 @@
   function showAdminUsernamesView() {
     els.adminLandingView.hidden = true;
     els.adminForm.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminSuggestionsView.hidden = true;
     els.adminVerificationsView.hidden = true;
@@ -9654,6 +9729,249 @@
     els.adminGraphicsView.hidden = true;
     els.adminUsernamesView.hidden = false;
   }
+
+  // ---- Submissions queue ----------------------------------------------
+  // The public form saves here as well as to the Google Sheet. Each pending
+  // submission is checked automatically, then approved with one click.
+  var SUBMISSION_FIELDS = ["artist", "song", "youtube", "vimeo", "director", "category", "year", "country",
+    "description", "flavorTextOverride", "genre", "releaseDate", "producer", "dp", "editor", "choreographer", "studio"];
+  var adminSubmissions = []; // {id, data, problems}
+
+  function saveSubmissionToQueue(formData) {
+    var doc = {};
+    SUBMISSION_FIELDS.forEach(function (key) { doc[key] = String(formData.get(key) || "").trim(); });
+    doc.submitterEmail = String(formData.get("email") || "").trim();
+    doc.status = "pending";
+    doc.createdAt = firebase.firestore.FieldValue.serverTimestamp();
+    // Firestore retries forever while offline instead of rejecting, which
+    // would leave the form hanging.
+    return Promise.race([
+      db.collection("submissions").add(doc),
+      new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error("Timed out")); }, 15000); })
+    ]);
+  }
+
+  function submissionResolution(status, rowNum) {
+    var patch = { status: status, resolvedAt: firebase.firestore.FieldValue.serverTimestamp() };
+    if (rowNum) patch.rowNum = rowNum;
+    return patch;
+  }
+
+  function submissionVideoKey(row) {
+    var ref = getRowVideoRef(row);
+    return ref ? ref.provider + ":" + ref.id : "";
+  }
+
+  function submissionTitleKey(row) {
+    return (String(row.artist || "").trim() + "|" + String(row.song || "").trim()).toLowerCase();
+  }
+
+  function submissionToEntry(data) {
+    var entry = { submitterEmail: data.submitterEmail || "" };
+    SUBMISSION_FIELDS.forEach(function (key) { if (key !== "genre") entry[key] = data[key] || ""; });
+    entry.genres = data.genre ? [data.genre] : [];
+    entry.country = normalizeCountry(entry.country);
+    entry.releaseDate = fixReleaseDate(entry.releaseDate);
+    // Drops tracking/playlist parameters, and files the link by provider.
+    var ref = getRowVideoRef(entry);
+    if (ref) {
+      entry.youtube = ref.provider === "youtube" ? "https://www.youtube.com/watch?v=" + ref.id : "";
+      if (ref.provider === "vimeo" && !extractVimeoId(entry.vimeo)) entry.vimeo = data.youtube;
+    }
+    return entry;
+  }
+
+  // Resolves to a problem description, or "" if the link looks fine. A
+  // network failure is reported too -- "Approve all ready" must not treat
+  // an unchecked link as a good one.
+  function checkSubmissionLink(entry) {
+    var ref = getRowVideoRef(entry);
+    if (!ref) return Promise.resolve("No usable YouTube or Vimeo link");
+    var url = ref.provider === "youtube"
+      ? "https://www.youtube.com/oembed?format=json&url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + ref.id)
+      : "https://vimeo.com/api/oembed.json?url=" + encodeURIComponent(entry.vimeo);
+    return fetch(url).then(function (res) {
+      if (res.ok) return "";
+      if (res.status === 401 || res.status === 403) return "Video is private or blocks embedding";
+      if (res.status === 400 || res.status === 404) return "Video not found";
+      return "Couldn't check the link (HTTP " + res.status + ")";
+    }).catch(function () { return "Couldn't check the link"; });
+  }
+
+  function goAdminSubmissions() {
+    showAdminLanding();
+    els.adminLandingView.hidden = true;
+    els.adminSubmissionsView.hidden = false;
+    return loadSubmissions();
+  }
+
+  function setSubmissionsStatus(text, isError) {
+    els.adminSubmissionsStatus.textContent = text;
+    els.adminSubmissionsStatus.className = "admin-status" + (isError ? " is-error" : "");
+    els.adminSubmissionsStatus.hidden = !text;
+  }
+
+  // Duplicates are matched against the published catalog plus anything
+  // approved this session (state.rows is only as fresh as the page load).
+  var approvedThisSession = [];
+
+  function loadSubmissions(doneText) {
+    setSubmissionsStatus("Loading and checking…");
+    els.adminSubmissionsApproveAllBtn.disabled = true;
+    els.adminSubmissionsList.innerHTML = "";
+    return db.collection("submissions").where("status", "==", "pending").get().then(function (snap) {
+      var byVideo = {}, byTitle = {};
+      state.rows.concat(approvedThisSession).forEach(function (row) {
+        var v = submissionVideoKey(row);
+        if (v) byVideo[v] = "Already in the catalog (#" + row.rowNum + ")";
+        byTitle[submissionTitleKey(row)] = "Same artist and song as #" + row.rowNum;
+      });
+      var items = snap.docs.map(function (doc) {
+        return { id: doc.id, entry: submissionToEntry(doc.data()), createdAt: doc.data().createdAt };
+      }).sort(function (a, b) {
+        return (a.createdAt ? a.createdAt.toMillis() : 0) - (b.createdAt ? b.createdAt.toMillis() : 0);
+      });
+      return Promise.all(items.map(function (item) {
+        var problems = [];
+        var v = submissionVideoKey(item.entry), t = submissionTitleKey(item.entry);
+        var dupe = (v && byVideo[v]) || byTitle[t];
+        if (dupe) problems.push(dupe);
+        if (v && !byVideo[v]) byVideo[v] = "Submitted more than once";
+        if (!byTitle[t]) byTitle[t] = "Submitted more than once";
+        var missing = ["director", "category", "year", "country"].filter(function (key) { return !item.entry[key]; });
+        if (missing.length) problems.push("Missing " + missing.join(", "));
+        if (item.entry.year && !/^(19|20)\d\d$/.test(item.entry.year)) problems.push("Check the year");
+        if (/https?:/i.test(item.entry.director)) problems.push("Director looks like a link");
+        return checkSubmissionLink(item.entry).then(function (linkProblem) {
+          if (linkProblem) problems.push(linkProblem);
+          item.problems = problems;
+          return item;
+        });
+      }));
+    }).then(function (items) {
+      adminSubmissions = items;
+      renderSubmissions();
+      updateAdminBadge(els.adminSubmissionsBadge, items.length);
+      setSubmissionsStatus(doneText || "");
+    }).catch(function (err) {
+      console.error("Loading submissions failed:", err);
+      setSubmissionsStatus("Couldn't load submissions: " + err.message, true);
+    });
+  }
+
+  function readySubmissions() {
+    return adminSubmissions.filter(function (item) { return !item.problems.length; });
+  }
+
+  function renderSubmissions() {
+    var ready = readySubmissions().length;
+    els.adminSubmissionsApproveAllBtn.disabled = !ready;
+    els.adminSubmissionsApproveAllBtn.textContent = "Approve all ready (" + ready + ")";
+    if (!adminSubmissions.length) {
+      els.adminSubmissionsList.innerHTML = '<p class="admin-empty">No submissions waiting.</p>';
+      return;
+    }
+    els.adminSubmissionsList.innerHTML = adminSubmissions.map(function (item) {
+      var e = item.entry;
+      var ref = getRowVideoRef(e);
+      var watchUrl = ref ? (ref.provider === "youtube" ? e.youtube : "https://vimeo.com/" + ref.id) : "";
+      var details = [e.director && "Dir. " + e.director, e.year, e.country, e.genres.join(", "), e.submitterEmail].filter(Boolean).join(" · ");
+      return (
+        '<div class="admin-row">' +
+          '<div class="admin-row-main">' +
+            '<div class="admin-row-title">' + escapeHtml(e.artist) + " — " + escapeHtml(e.song) + "</div>" +
+            '<div class="admin-row-sub">' + escapeHtml(details) + "</div>" +
+            '<div class="admin-row-sub' + (item.problems.length ? " is-problem" : "") + '">' +
+              escapeHtml(item.problems.length ? item.problems.join(". ") : "Ready") + "</div>" +
+          "</div>" +
+          '<div class="admin-row-actions">' +
+            (watchUrl ? '<a class="admin-row-btn" href="' + escapeHtml(watchUrl) + '" target="_blank" rel="noopener noreferrer">Watch</a>' : "") +
+            '<button type="button" class="admin-row-btn" data-submission-action="edit" data-id="' + escapeHtml(item.id) + '">Edit</button>' +
+            '<button type="button" class="admin-row-btn" data-submission-action="approve" data-id="' + escapeHtml(item.id) + '">Approve</button>' +
+            '<button type="button" class="admin-row-btn admin-row-btn-danger" data-submission-action="decline" data-id="' + escapeHtml(item.id) + '">Decline</button>' +
+          "</div>" +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function setSubmissionsBusy(busy) {
+    els.adminSubmissionsView.querySelectorAll("button").forEach(function (btn) { btn.disabled = busy; });
+  }
+
+  function approveSubmissions(items) {
+    if (!items.length) return;
+    // Two writes per submission, 500 per batch -- the rest stay queued.
+    items = items.slice(0, 200);
+    setSubmissionsBusy(true);
+    setSubmissionsStatus("Adding " + items.length + "…");
+    var added = [];
+    reserveRowNums(items.length).then(function (rowNums) {
+      return Promise.all(items.map(function (item, i) {
+        var now = firebase.firestore.FieldValue.serverTimestamp();
+        var doc = Object.assign({}, item.entry, {
+          rowNum: rowNums[i], mvg: "", feature: false, spotlight: false, sponsored: false, backdoor: false,
+          createdAt: now, updatedAt: now
+        });
+        var ref = getRowVideoRef(doc);
+        if (!ref || ref.provider !== "vimeo") return doc;
+        return fetchVimeoThumbnail(ref.id).then(function (thumb) { if (thumb) doc.vimeoThumb = thumb; return doc; });
+      }));
+    }).then(function (docs) {
+      var batch = db.batch();
+      docs.forEach(function (doc, i) {
+        batch.set(db.collection("videos").doc(doc.rowNum), doc);
+        batch.update(db.collection("submissions").doc(items[i].id), submissionResolution("approved", doc.rowNum));
+      });
+      return batch.commit().then(function () { added = docs; });
+    }).then(function () {
+      approvedThisSession = approvedThisSession.concat(added);
+      setSubmissionsStatus("Added " + added.length + ". Publishing…");
+      return publishSnapshot().then(function () {
+        return "Added " + added.length + " and published to the live site.";
+      }).catch(function (err) {
+        console.error("Publish failed:", err);
+        return "Added " + added.length + ", but publishing failed: " + err.message + " -- use the Publish button to retry.";
+      });
+    }).then(function (text) {
+      setSubmissionsBusy(false);
+      return loadSubmissions(text);
+    }).catch(function (err) {
+      console.error("Approving submissions failed:", err);
+      setSubmissionsBusy(false);
+      renderSubmissions();
+      setSubmissionsStatus("Nothing was added: " + err.message, true);
+    });
+  }
+
+  els.adminSubmissionsApproveAllBtn.addEventListener("click", function () {
+    var ready = readySubmissions();
+    if (ready.length && confirm("Add and publish " + ready.length + " submission" + (ready.length === 1 ? "" : "s") + "?")) approveSubmissions(ready);
+  });
+
+  els.adminSubmissionsList.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-submission-action]");
+    if (!btn) return;
+    var id = btn.getAttribute("data-id");
+    var item = adminSubmissions.filter(function (s) { return s.id === id; })[0];
+    if (!item) return;
+    var action = btn.getAttribute("data-submission-action");
+    if (action === "edit") {
+      showAdminForm(Object.assign({ rowNum: "" }, item.entry));
+      els.adminFormTitle.textContent = "Review Submission";
+      els.adminFormDeleteBtn.hidden = true;
+      state.adminSubmissionId = id;
+    } else if (action === "approve") {
+      if (!item.problems.length || confirm("This one was flagged: " + item.problems.join(". ") + ". Add it anyway?")) approveSubmissions([item]);
+    } else if (confirm("Decline " + item.entry.artist + " — " + item.entry.song + "?")) {
+      db.collection("submissions").doc(id).update(submissionResolution("declined")).then(function () {
+        return loadSubmissions("Declined.");
+      }).catch(function (err) {
+        console.error("Declining submission failed:", err);
+        setSubmissionsStatus("Couldn't decline that: " + err.message, true);
+      });
+    }
+  });
 
   function goAdminSuggestions() {
     showAdminSuggestions();
@@ -11166,7 +11484,9 @@
   }
 
   function showAdminForm(row) {
+    state.adminSubmissionId = null; // set again by the Submissions queue's Edit button
     els.adminLandingView.hidden = true;
+    els.adminSubmissionsView.hidden = true;
     els.adminBulkView.hidden = true;
     els.adminVoteRoundsView.hidden = true;
     els.adminGraphicsView.hidden = true;
@@ -12132,7 +12452,7 @@
     rowNum: ["row #", "row#", "row number"],
     artist: ["artist"],
     song: ["song title", "song"],
-    director: ["director"],
+    director: ["director", "director (last name, first name)"],
     // Guessing at the exact header the Submissions-intake Google Apps
     // Script writes for the submit form's "Your email" field, since that
     // script lives outside this repo -- covers the likely spellings, but
@@ -12140,7 +12460,7 @@
     // and add the real one here if it doesn't match any of these.
     submitterEmail: ["email", "email address", "your email", "submitter email"],
     category: ["category"],
-    youtube: ["youtube link", "youtube"],
+    youtube: ["youtube link", "youtube", "youtube link (optional but recommended)"],
     vimeo: ["vimeo link", "vimeo"],
     mvg: ["mvg link", "mvg"],
     year: ["year", "year of release"],
@@ -12151,7 +12471,7 @@
     editor: ["editor"],
     choreographer: ["choreographer"],
     country: ["country"],
-    description: ["description"],
+    description: ["description", "description (public)"],
     flavorTextOverride: ["fto", "flavor text override", "flavor text", "flavor override"],
     feature: ["feature"],
     spotlight: ["spotlight"],
@@ -13844,6 +14164,9 @@
   // panel is opened rather than kept live, since this is an admin-only,
   // low-traffic panel.
   function refreshAdminLandingBadges() {
+    db.collection("submissions").where("status", "==", "pending").get().then(function (snap) {
+      updateAdminBadge(els.adminSubmissionsBadge, snap.size);
+    }).catch(function () {});
     db.collection("editSuggestions").where("status", "==", "pending").get().then(function (snap) {
       updateAdminBadge(els.adminSuggestionsBadge, snap.size);
     }).catch(function () {});
@@ -13855,6 +14178,8 @@
     }).catch(function () {});
   }
 
+  els.adminGoSubmissionsBtn.addEventListener("click", goAdminSubmissions);
+  els.adminSubmissionsBackBtn.addEventListener("click", showAdminLanding);
   els.adminGoSuggestionsBtn.addEventListener("click", goAdminSuggestions);
   els.adminSuggestionsBackBtn.addEventListener("click", showAdminLanding);
   els.adminGoVerificationsBtn.addEventListener("click", goAdminVerifications);
@@ -13907,6 +14232,7 @@
     var formData = new FormData(els.adminForm);
     var existingRowNum = String(formData.get("rowNum") || "").trim();
     var isNew = !existingRowNum;
+    var submissionId = isNew ? state.adminSubmissionId : null;
 
     els.adminFormSaveBtn.disabled = true;
     els.adminFormStatus.hidden = true;
@@ -13976,7 +14302,13 @@
         : Promise.resolve();
 
       return thumbPromise.then(function () {
-        return db.collection("videos").doc(rowNum).set(doc, { merge: true });
+        if (!submissionId) return db.collection("videos").doc(rowNum).set(doc, { merge: true });
+        // From the Submissions queue -- save and resolve in one batch, so an
+        // entry can't be created while its submission stays pending.
+        var batch = db.batch();
+        batch.set(db.collection("videos").doc(rowNum), doc, { merge: true });
+        batch.update(db.collection("submissions").doc(submissionId), submissionResolution("approved", rowNum));
+        return batch.commit();
       }).then(function () {
         var evictions = [];
         if (feature && !wasFeature) evictions.push(enforceCap("feature", "featureAt", 30));
@@ -14010,6 +14342,7 @@
           publishPromise.catch(function () {}); // fire-and-forget, no status UI left to show it on
           location.href = "manage-entries.html";
         } else {
+          if (submissionId) approvedThisSession.push(doc);
           upsertAdminRowLocal(rowNum, doc);
           showAdminLanding();
           els.adminLandingStatus.textContent = label + " Publishing…";
@@ -14054,9 +14387,18 @@
     els.submitFormBtn.disabled = true;
     els.submitFormStatus.hidden = true;
 
-    fetch(SUBMIT_WEBAPP_URL, { method: "POST", body: formData })
-      .then(function (res) {
-        if (!res.ok) throw new Error("HTTP " + res.status);
+    // Two independent copies: the admin Submissions queue (Firestore) and
+    // the original Google Sheet. Either one landing means it was received.
+    var sheetSave = fetch(SUBMIT_WEBAPP_URL, { method: "POST", body: formData }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return true;
+    }).catch(function (err) { console.error("Sheet submission failed:", err); return false; });
+    var queueSave = saveSubmissionToQueue(formData).then(function () { return true; })
+      .catch(function (err) { console.error("Queue submission failed:", err); return false; });
+
+    Promise.all([sheetSave, queueSave])
+      .then(function (saved) {
+        if (!saved[0] && !saved[1]) throw new Error("Neither copy was saved");
         els.submitForm.reset();
         els.submitFormStatus.hidden = true;
         // A dedicated popup (with the Ko-fi ask from the Support page,

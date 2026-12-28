@@ -2,7 +2,15 @@
 
 Informal version history for MVG Library, reconstructed from git log. No strict semver enforcement — major bumps mark genuine breaking/architectural changes, minor bumps mark additive features.
 
-## v6.41.0 — current
+## v6.42.0 — current
+- **Fixed about 740 entries that showed as having no video.** Their Vimeo links were stored in the YouTube field, which was only ever checked for YouTube links. They now play in the lightbox, playlists and TV Mode.
+- **TV Mode no longer gets stuck on videos that won't play.** Every YouTube error now skips to the next track (three of the codes used to be ignored, leaving YouTube's error screen up). After several failures in a row, or when every video in a short queue is blocked, it stops and explains instead of reloading forever. If the browser hides the site from YouTube (error 153), it says so.
+- New admin **Submissions** queue: the public form now also saves to a `submissions` collection, and each one is checked for duplicates, missing details and dead or non-embeddable links. Approve (or "Approve all ready") adds it to the catalog and publishes; Edit opens it in the entry form first. The Google Sheet still gets its copy. Needs `firebase deploy --only firestore:rules`.
+- Vimeo links from the submission form are now kept -- the Google Sheet has no column for them.
+- Bulk Import recognizes the Submissions sheet's own column headers, so rows paste in directly.
+- `scripts/publish-snapshot.js` now carries `flavorTextOverride` and `brokenThumb`, matching the in-browser Publish.
+
+## v6.41.0
 - Added a site-wide "Entries without a video link" toggle (Settings, admin-only), same show/hide pattern as Viewer's Choice/Featured -- when set to Hide (the default), entries with neither a YouTube nor Vimeo link are excluded from Latest Submissions on the homepage. Discover already excluded them unconditionally (pre-existing behavior, unrelated to this toggle). Search and curated lists (Maui's Picks, My Queue, and any other custom list) are unaffected either way, by design. Double-checked TV Mode and every other shuffle/random-playback pool builder (`startTVMode`, `armTV`, `refreshTVPoolIfActive`, Channel Mode shuffling) -- all already excluded unplayable entries via the existing `hasVideo()` check, no gaps found there.
 
 ## v6.40.0

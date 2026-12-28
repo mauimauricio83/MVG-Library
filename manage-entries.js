@@ -117,7 +117,7 @@
   function getRowVideoRef(row) {
     var ytId = extractYouTubeId(row && row.youtube);
     if (ytId) return { provider: "youtube", id: ytId };
-    var vimeoId = extractVimeoId(row && row.vimeo);
+    var vimeoId = extractVimeoId(row && row.vimeo) || extractVimeoId(row && row.youtube); // see app.js
     if (vimeoId) return { provider: "vimeo", id: vimeoId };
     return null;
   }
@@ -692,7 +692,7 @@
     if (ytId) {
       return '<iframe src="https://www.youtube.com/embed/' + ytId + '?autoplay=1" title="Video preview" allow="autoplay; encrypted-media" allowfullscreen class="admin-preview-embed"></iframe>';
     }
-    var vimeoId = extractVimeoId(row.vimeo);
+    var vimeoId = extractVimeoId(row.vimeo) || extractVimeoId(row.youtube);
     if (vimeoId) {
       return '<iframe src="https://player.vimeo.com/video/' + vimeoId + '?autoplay=1" title="Video preview" allow="autoplay; fullscreen" allowfullscreen class="admin-preview-embed"></iframe>';
     }

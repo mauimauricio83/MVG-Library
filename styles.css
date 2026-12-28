@@ -9426,3 +9426,16 @@ body.is-searching #viewersChoiceSection {
     padding-top: 62px;
   }
 }
+
+.admin-row-sub.is-problem {
+  color: #c4293f;
+}
+
+a.admin-row-btn {
+  text-decoration: none;
+}
+
+/* Keeps "Approve all ready" clear of the modal's close button. */
+#adminSubmissionsView .admin-toolbar {
+  padding-right: 36px;
+}
